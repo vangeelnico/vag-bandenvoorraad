@@ -1,5 +1,6 @@
 // Logica rond sets: lezen, zoeken, aanmaken, wijzigen, historiek.
 const { db } = require('./db');
+const waarschuwingen = require('./waarschuwingen');
 
 const TYPES = ['banden', 'velgen', 'wielen'];
 const STATUSSEN = ['voorraad', 'gereserveerd', 'verkocht', 'gemonteerd', 'afgevoerd'];
@@ -114,6 +115,7 @@ function verrijk(s) {
   const profielen = (s.posities || []).map(p => p.profiel_mm).filter(x => x != null);
   s.profiel_min = profielen.length ? Math.min(...profielen) : null;
   s.omschrijving = omschrijving(s);
+  s.waarschuwingen = waarschuwingen.bereken(s);
   return s;
 }
 
@@ -190,7 +192,7 @@ function zoek(f, gebruiker) {
     waar.push('(' + delen.join(' OR ') + ')');
   }
   const sql = `SELECT s.* FROM sets s ${waar.length ? 'WHERE ' + waar.join(' AND ') : ''}
-               ORDER BY s.id DESC LIMIT 1000`;
+               ORDER BY s.id DESC LIMIT 5000`;
   const rijen = db.prepare(sql).all(p);
   if (!rijen.length) return [];
 
@@ -206,7 +208,12 @@ function zoek(f, gebruiker) {
   for (const x of pos) per.get(x.set_id).posities.push(x);
   for (const x of fotos) { const s = per.get(x.set_id); if (!s.foto) s.foto = x.bestand; s.aantal_fotos++; }
   for (const x of past) per.get(x.set_id).past_op.push(x.code);
-  return rijen.map(s => voorGebruiker(verrijk(s), gebruiker));
+  let resultaat = rijen.map(s => voorGebruiker(verrijk(s), gebruiker));
+  if (f.waarschuwing) {
+    resultaat = resultaat.filter(s => f.waarschuwing === 'alle' || f.waarschuwing === '1'
+      ? s.waarschuwingen.length : s.waarschuwingen.some(w => w.code === f.waarschuwing));
+  }
+  return resultaat;
 }
 
 // "225/45 R18", "2254518", "225/45", "225 45 18", "235/65R16C" → {b,h,i}
@@ -428,5 +435,5 @@ function snelkeuzes() {
 
 module.exports = {
   TYPES, STATUSSEN, HERKOMST, positiesVoor, asVanPositie, parseMaat,
-  laadVolledig, zoek, voorGebruiker, maak, wijzig, historiek, logHistoriek, snelkeuzes, bandMaat, velgMaat
+  laadVolledig, zoek, heeftBanden, heeftVelgen, voorGebruiker, maak, wijzig, historiek, logHistoriek, snelkeuzes, bandMaat, velgMaat
 };

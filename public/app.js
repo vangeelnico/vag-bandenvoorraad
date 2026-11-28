@@ -8,6 +8,7 @@ const app = $('#app');
 const STATUS = { voorraad: 'In voorraad', gereserveerd: 'Gereserveerd', verkocht: 'Verkocht', gemonteerd: 'Gemonteerd', afgevoerd: 'Afgevoerd' };
 const TYPE = { banden: 'Banden', velgen: 'Velgen', wielen: 'Complete wielen' };
 const SEIZOEN = { zomer: 'Zomer', winter: 'Winter', allseason: 'All-season' };
+const KORT = { wettelijk: '< 1,6 mm', profiel: 'profiel laag', dot: 'DOT oud', stock: 'lang in stock' };
 const HERKOMST = { inruil: 'Inruil', stockwagen: 'Van stockwagen', aankoop: 'Aankoop', andere: 'Andere' };
 
 const staat = { gebruiker: null, snelkeuzes: null, reeksen: null };
@@ -283,9 +284,16 @@ async function schermLijst() {
         ${sel('reeks', 'Past op', { '': 'Alle', ...Object.fromEntries(staat.reeksen.map(r => [r.code, `${r.code} ${r.naam}`])) })}
         ${sel('status', 'Status', { actief: 'Voorraad + gereserveerd', alle: 'Alle', ...STATUS })}
         ${sel('rek', 'Rek', { '': 'Alle', ...Object.fromEntries(sk.rekken.map(r => [r, r])) })}
+        ${sel('waarschuwing', 'Waarschuwing', { '': 'Alle sets', alle: 'Met waarschuwing', wettelijk: 'Profiel < 1,6 mm', profiel: 'Profiel laag', dot: 'DOT ouder dan 6 jaar', stock: 'Lang in voorraad' })}
       </div>
       <datalist id="maten">${sk.maten.map(m => `<option value="${esc(m)}">`).join('')}</datalist>
       <div class="knoprij" style="margin-top:12px"><button class="knop" id="fwis">Filters wissen</button></div>
+      <h3 style="margin:16px 0 8px">Deze lijst</h3>
+      <div class="knoprij">
+        <a class="knop" id="exp-xlsx">⬇ Excel</a>
+        <a class="knop" id="exp-csv">⬇ CSV</a>
+        <a class="knop" id="lbl-lijst" target="_blank">🏷 Labels afdrukken</a>
+      </div>
     </div>
     <div class="telling" id="telling"></div>
     <div class="kaarten" id="kaarten"><p class="laden">Laden…</p></div>`;
@@ -297,7 +305,7 @@ async function schermLijst() {
   }
 
   const badge = () => {
-    const n = ['type', 'seizoen', 'inch', 'maat', 'reeks', 'rek'].filter(k => f[k]).length + (f.status && f.status !== 'actief' ? 1 : 0);
+    const n = ['type', 'seizoen', 'inch', 'maat', 'reeks', 'rek', 'waarschuwing'].filter(k => f[k]).length + (f.status && f.status !== 'actief' ? 1 : 0);
     $('#fbadge').hidden = !n; $('#fbadge').textContent = n;
   };
   const bewaar = () => { localStorage.setItem(FILTER_SLEUTEL, JSON.stringify(f)); badge(); laad(); };
@@ -314,11 +322,21 @@ async function schermLijst() {
   async function laad() {
     const mijn = ++volgnr;
     const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString();
+    $('#exp-xlsx').href = '/api/export?formaat=xlsx&' + qs;
+    $('#exp-csv').href = '/api/export?formaat=csv&' + qs;
+    $('#lbl-lijst').href = '/labels?' + qs;
     let lijst;
     try { lijst = await api('/sets?' + qs); } catch (e) { $('#kaarten').innerHTML = `<div class="leeg">${esc(e.message)}</div>`; return; }
     if (mijn !== volgnr) return;
     const totaalVerkoop = lijst.reduce((s, x) => s + (x.verkoopprijs || 0), 0);
-    $('#telling').textContent = `${lijst.length} set${lijst.length === 1 ? '' : 's'}` + (totaalVerkoop ? ` · verkoopwaarde ${euro(totaalVerkoop)}` : '');
+    const totaalAankoop = lijst.reduce((s, x) => s + (x.aankoopprijs || 0), 0);
+    const metW = lijst.filter(x => x.waarschuwingen.length).length;
+    $('#telling').innerHTML = esc(`${lijst.length} set${lijst.length === 1 ? '' : 's'}`)
+      + (totaalVerkoop ? ` · verkoop ${euro(totaalVerkoop)}` : '')
+      + (staat.gebruiker.beheerder && totaalAankoop ? ` · aankoop ${euro(totaalAankoop)}` : '')
+      + (metW && !f.waarschuwing ? ` · <a href="" id="toonW">⚠ ${metW} met waarschuwing</a>` : '');
+    const tw = $('#toonW');
+    if (tw) tw.onclick = e => { e.preventDefault(); f.waarschuwing = 'alle'; $('#f-waarschuwing').value = 'alle'; bewaar(); };
     if (!lijst.length) {
       $('#kaarten').innerHTML = `<div class="leeg" style="grid-column:1/-1">Geen sets gevonden.<br><br><a class="knop geel" href="#/nieuw">＋ Nieuwe set</a></div>`;
       return;
@@ -347,6 +365,7 @@ function kaart(s) {
         <span class="tag type">${s.aantal}× ${esc(TYPE[s.type])}</span>
         ${s.seizoen ? `<span class="tag ${s.seizoen}">${esc(SEIZOEN[s.seizoen])}</span>` : ''}
         ${s.status !== 'voorraad' ? `<span class="tag st-${s.status}">${esc(STATUS[s.status])}</span>` : ''}
+        ${s.waarschuwingen.length ? `<span class="tag w-${s.waarschuwingen.some(w => w.ernst === 'rood') ? 'rood' : 'oranje'}" title="${esc(s.waarschuwingen.map(w => w.tekst).join('\n'))}">⚠ ${esc(KORT[s.waarschuwingen[0].code])}${s.waarschuwingen.length > 1 ? ' +' + (s.waarschuwingen.length - 1) : ''}</span>` : ''}
       </div>
       <div class="onder"><span>${loc ? '📍 ' + esc(loc) : ''}</span><span class="prijs">${s.verkoopprijs != null ? euro(s.verkoopprijs) : ''}</span></div>
     </div></a>`;
@@ -391,6 +410,7 @@ async function schermDetail(nr) {
       ${rij('TPMS-sensoren', jaNee(s.tpms))}
     </dl></div>` : '';
 
+  const lblInst = await api('/labels/instellingen').catch(() => ({ zebra: false }));
   const reeksNaam = c => { const r = staat.reeksen?.find(x => x.code === c); return r ? `${c} ${r.naam}` : c; };
   await laadBasis();
 
@@ -403,6 +423,7 @@ async function schermDetail(nr) {
       ${s.seizoen ? `<span class="tag ${s.seizoen}">${esc(SEIZOEN[s.seizoen])}</span>` : ''}
     </div>
     <p class="omschr">${esc(s.omschrijving)}</p>
+    ${s.waarschuwingen.map(w => `<div class="waarsch ${w.ernst}">⚠ ${esc(w.tekst)}</div>`).join('')}
 
     <div class="blok"><dl class="info">
       ${rij('Locatie', [s.locatie_rek && 'rek ' + s.locatie_rek, s.locatie_vak && 'vak ' + s.locatie_vak].filter(Boolean).join(', ') || '–')}
@@ -431,6 +452,10 @@ async function schermDetail(nr) {
       <a class="knop primair" href="#/set/${esc(s.setnr)}/bewerk">✎ Bewerken</a>
       <a class="knop" href="#/nieuw?kopie=${s.id}">⧉ Kopieer naar nieuwe set</a>
     </div>
+    <div class="knoprij" style="margin-top:10px">
+      ${lblInst.zebra ? `<button class="knop geel" id="zebra">🏷 Label afdrukken (Zebra)</button>` : ''}
+      <a class="knop ${lblInst.zebra ? '' : 'geel'}" href="/labels?ids=${s.id}" target="_blank">🏷 Label${lblInst.zebra ? ' via browser' : ' afdrukken'}</a>
+    </div>
 
     <div class="blok"><h3>Geschiedenis</h3>
       <p class="hint">Aangemaakt door ${esc(s.aangemaakt_door_naam || '?')} op ${datum(s.aangemaakt_op)}${s.gewijzigd_op ? ` · laatst gewijzigd door ${esc(s.gewijzigd_door_naam || '?')} op ${datum(s.gewijzigd_op)}` : ''}</p>
@@ -446,6 +471,13 @@ async function schermDetail(nr) {
       schermDetail(nr);
     } catch (e) { toast(e.message, true); }
   }));
+  const zb = $('#zebra');
+  if (zb) zb.onclick = async () => {
+    zb.disabled = true;
+    try { await api('/labels/print', { method: 'POST', body: { ids: [s.id] } }); toast('Label verstuurd naar de printer'); }
+    catch (e) { toast(e.message, true); }
+    zb.disabled = false;
+  };
   const vw = $('#verwijder');
   if (vw) vw.onclick = async () => {
     if (!confirm(`Set ${s.setnr} en alle foto's definitief verwijderen?\n\nTip: zet de status liever op "Afgevoerd", dan blijft de geschiedenis bewaard.`)) return;
@@ -950,6 +982,26 @@ async function schermBeheer() {
         <div class="veld"><label>Basisadres (voor QR-labels)</label><input id="basis" value="${esc(inst.basis_url)}" placeholder="${esc(inst.adressen[0] || 'http://192.168.1.50:8080')}"></div>
         <p class="hint">Gevonden adressen van deze pc: ${inst.adressen.map(esc).join(', ') || '–'}. Laat in de router een vast IP-adres instellen voor deze pc.</p>
         <button class="knop" id="basis-bewaar">Bewaren</button>
+      </div>
+
+      <div class="blok"><h2>Labels (Zebra)</h2>
+        <div class="rij"><div class="veld"><label>IP-adres printer</label><input id="z-ip" value="${esc(inst.zebra_ip)}" placeholder="bv. 192.168.1.60 (leeg = via browser)" inputmode="decimal"></div>
+          <div class="veld"><label>Resolutie</label><select id="z-dpi">${[203, 300, 600].map(d => `<option ${inst.zebra_dpi === d ? 'selected' : ''}>${d}</option>`).join('')}</select></div></div>
+        <div class="rij"><div class="veld"><label>Labelbreedte (mm)</label><input id="z-b" inputmode="numeric" value="${esc(inst.label_breedte_mm)}"></div>
+          <div class="veld"><label>Labelhoogte (mm)</label><input id="z-h" inputmode="numeric" value="${esc(inst.label_hoogte_mm)}"></div></div>
+        <p class="hint">Met een IP-adres stuurt de pc het label rechtstreeks naar de Zebra (poort 9100). Zonder IP druk je af via het printvenster van de browser.</p>
+        <button class="knop primair" id="z-bewaar">Bewaren</button>
+      </div>
+
+      <div class="blok"><h2>Waarschuwingen</h2>
+        <div class="rij">
+          <div class="veld"><label>Wettelijk min. (mm)</label><input id="g-profiel_wettelijk" inputmode="decimal" value="${esc(getal(inst.grenzen.profiel_wettelijk))}"></div>
+          <div class="veld"><label>Zomer onder (mm)</label><input id="g-profiel_zomer" inputmode="decimal" value="${esc(getal(inst.grenzen.profiel_zomer))}"></div>
+          <div class="veld"><label>Winter/all-season onder (mm)</label><input id="g-profiel_winter" inputmode="decimal" value="${esc(getal(inst.grenzen.profiel_winter))}"></div>
+          <div class="veld"><label>DOT ouder dan (jaar)</label><input id="g-dot_max_jaar" inputmode="numeric" value="${esc(inst.grenzen.dot_max_jaar)}"></div>
+          <div class="veld"><label>In voorraad langer dan (maanden)</label><input id="g-voorraad_max_maanden" inputmode="numeric" value="${esc(inst.grenzen.voorraad_max_maanden)}"></div>
+        </div>
+        <button class="knop primair" id="g-bewaar">Bewaren</button>
       </div>`;
   }
   app.innerHTML = html;
@@ -989,6 +1041,18 @@ async function schermBeheer() {
     try { const r = await api('/backup/nu', { method: 'POST' }); toast(r.ok ? 'Back-up gelukt' : 'Back-up mislukt: ' + r.fout, !r.ok); }
     catch (err) { toast(err.message, true); }
     schermBeheer();
+  };
+  $('#z-bewaar').onclick = async () => {
+    try {
+      await api('/instellingen', { method: 'PUT', body: { zebra_ip: $('#z-ip').value, zebra_dpi: $('#z-dpi').value, label_breedte_mm: $('#z-b').value, label_hoogte_mm: $('#z-h').value } });
+      toast('Labelinstellingen bewaard');
+    } catch (e) { toast(e.message, true); }
+  };
+  $('#g-bewaar').onclick = async () => {
+    const grenzen = {};
+    for (const k of ['profiel_wettelijk', 'profiel_zomer', 'profiel_winter', 'dot_max_jaar', 'voorraad_max_maanden']) grenzen[k] = $('#g-' + k).value;
+    try { await api('/instellingen', { method: 'PUT', body: { grenzen } }); toast('Grenzen bewaard'); }
+    catch (e) { toast(e.message, true); }
   };
   $('#basis-bewaar').onclick = async () => {
     try { await api('/instellingen', { method: 'PUT', body: { basis_url: $('#basis').value } }); toast('Bewaard'); }

@@ -13,6 +13,9 @@ const auth = require('./src/auth');
 const sets = require('./src/sets');
 const backup = require('./src/backup');
 const integraties = require('./src/integraties');
+const labels = require('./src/labels');
+const exporteer = require('./src/export');
+const waarschuwingen = require('./src/waarschuwingen');
 
 const app = express();
 app.disable('x-powered-by');
@@ -193,6 +196,59 @@ api.post('/sets/:id/fotos/volgorde', (req, res) => {
 
 function thumbPad(p) { return p.replace(/(\.[a-z]+)$/i, '_t$1'); }
 
+// ---------- Labels & export ----------
+
+// Sets kiezen via ?ids=1,2,B-0003 of anders via de lijstfilters (max 200 voor labels).
+function kiesSets(req, max) {
+  if (req.query.ids) {
+    return String(req.query.ids).split(',').map(x => zoekId(x.trim())).filter(Boolean)
+      .map(id => sets.laadVolledig(id)).filter(Boolean).slice(0, max);
+  }
+  return sets.zoek(req.query, req.gebruiker).slice(0, max);
+}
+
+api.get('/labels/instellingen', (req, res) => {
+  const o = labels.instellingen();
+  res.json({ zebra: !!o.ip, breedte: o.breedte, hoogte: o.hoogte });
+});
+
+api.get('/labels.zpl', (req, res) => {
+  const lijst = kiesSets(req, 200);
+  if (!lijst.length) return res.status(404).json({ fout: 'Geen sets gekozen' });
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="labels_${lijst.length === 1 ? lijst[0].setnr : lijst.length + '_sets'}.zpl"`);
+  res.send(labels.zpl(lijst, labels.basisUrl(req)));
+});
+
+api.post('/labels/print', h(async (req, res) => {
+  const ids = (req.body?.ids || []).map(x => zoekId(String(x))).filter(Boolean);
+  const lijst = ids.map(id => sets.laadVolledig(id)).filter(Boolean).slice(0, 200);
+  if (!lijst.length) return res.status(400).json({ fout: 'Geen sets gekozen' });
+  try {
+    await labels.stuurNaarPrinter(labels.zpl(lijst, labels.basisUrl(req)));
+  } catch (e) {
+    return res.status(502).json({ fout: e.message });
+  }
+  for (const s of lijst) sets.logHistoriek(s.id, req.gebruiker.id, 'label afgedrukt', null);
+  res.json({ ok: true, aantal: lijst.length });
+}));
+
+api.get('/export', h(async (req, res) => {
+  const lijst = sets.zoek(req.query, req.gebruiker);
+  const b = req.gebruiker.beheerder;
+  const filterTekst = Object.entries(req.query).filter(([k, v]) => v && k !== 'formaat').map(([k, v]) => `${k}: ${v}`).join(', ');
+  const stamp = new Date().toISOString().slice(0, 10);
+  if (req.query.formaat === 'csv') {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="bandenvoorraad_${stamp}.csv"`);
+    return res.send(exporteer.csv(lijst, b));
+  }
+  const buf = await exporteer.xlsx(lijst, b, filterTekst);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="bandenvoorraad_${stamp}.xlsx"`);
+  res.send(Buffer.from(buf));
+}));
+
 // ---------- Beheer ----------
 
 api.get('/gebruikers', auth.vereistBeheerder, (req, res) => {
@@ -251,12 +307,34 @@ api.put('/instellingen', auth.vereistBeheerder, (req, res) => {
   }
   if (b.backup_bewaar_dagen !== undefined) zetInstelling('backup_bewaar_dagen', Math.max(1, parseInt(b.backup_bewaar_dagen, 10) || 30));
   if (b.basis_url !== undefined) zetInstelling('basis_url', String(b.basis_url).trim().replace(/\/+$/, ''));
+  if (b.zebra_ip !== undefined) {
+    const ip = String(b.zebra_ip).trim();
+    if (ip && !/^[a-z0-9.-]+$/i.test(ip)) return res.status(400).json({ fout: 'Ongeldig IP-adres of hostnaam voor de printer.' });
+    zetInstelling('zebra_ip', ip);
+  }
+  if (b.zebra_dpi !== undefined) zetInstelling('zebra_dpi', [203, 300, 600].includes(Number(b.zebra_dpi)) ? Number(b.zebra_dpi) : 203);
+  for (const k of ['label_breedte_mm', 'label_hoogte_mm']) {
+    if (b[k] !== undefined) zetInstelling(k, Math.min(200, Math.max(30, parseInt(b[k], 10) || 100)));
+  }
+  if (b.grenzen) {
+    for (const k of Object.keys(waarschuwingen.STANDAARD)) {
+      if (b.grenzen[k] === undefined) continue;
+      const w = parseFloat(String(b.grenzen[k]).replace(',', '.'));
+      zetInstelling('grens_' + k, Number.isFinite(w) && w >= 0 ? w : '');
+    }
+    waarschuwingen.resetCache();
+  }
   backup.plan();
   res.json({ ok: true, backup: backup.status(), basis_url: instelling('basis_url', cfg.basisUrl) });
 });
 
 api.get('/instellingen', auth.vereistBeheerder, (req, res) => {
-  res.json({ backup: backup.status(), basis_url: instelling('basis_url', cfg.basisUrl) || '', adressen: lokaleAdressen() });
+  const l = labels.instellingen();
+  res.json({
+    backup: backup.status(), basis_url: instelling('basis_url', cfg.basisUrl) || '', adressen: lokaleAdressen(),
+    zebra_ip: l.ip, zebra_dpi: l.dpi, label_breedte_mm: l.breedte, label_hoogte_mm: l.hoogte,
+    grenzen: waarschuwingen.grenzen()
+  });
 });
 
 // ---------- Integraties (later) ----------
@@ -269,6 +347,14 @@ app.use('/api', api);
 
 // Foto's enkel voor ingelogde gebruikers.
 app.use('/fotos', auth.vereist, express.static(cfg.fotoMap, { maxAge: '30d', immutable: true }));
+
+// Labels als printbare HTML-pagina (100x100 mm per pagina).
+app.get('/labels', h(async (req, res) => {
+  if (!req.gebruiker) return res.redirect('/#/login');
+  const lijst = kiesSets(req, 200);
+  if (!lijst.length) return res.status(404).send('Geen sets gekozen.');
+  res.type('html').send(await labels.html(lijst, labels.basisUrl(req)));
+}));
 
 // QR-code van een set → open de set in de app.
 app.get('/s/:setnr', (req, res) => res.redirect(`/#/set/${encodeURIComponent(req.params.setnr.toUpperCase())}`));

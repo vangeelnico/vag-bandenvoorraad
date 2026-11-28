@@ -68,7 +68,36 @@ Elke nacht gebeurt dan het volgende:
 
 Met de knop **Nu back-up maken** test je of de map werkt. Het resultaat van de laatste back-up staat op hetzelfde scherm.
 
-## 4. Een back-up terugzetten
+## 4. Labels afdrukken (Zebra, 100×100 mm)
+
+Elk label toont het setnummer, de maat, het merk, de locatie en een QR-code. Scan je die code met de camera van een gsm, dan opent de set in de app.
+
+**Manier A – rechtstreeks naar de Zebra (aangeraden als de printer op het netwerk hangt)**
+1. Zoek het IP-adres van de printer. Bij de meeste Zebra's druk je een configuratielabel af door de *feed*-knop een paar seconden ingedrukt te houden. Het IP staat op dat label.
+2. Geef de printer best ook een vast IP in de router.
+3. Vul in de app bij **Beheer → Labels** het IP-adres en de resolutie in (203 dpi bij de meeste modellen, 300 dpi bij de "-300"-versies).
+4. Op elke set staat nu de knop **Label afdrukken (Zebra)**. De pc stuurt het label via poort 9100 naar de printer, zonder printvenster.
+
+**Manier B – via de browser (printer met USB aan een pc)**
+1. Installeer de Zebra-driver op die pc en stel het papierformaat in op 100×100 mm.
+2. Kies **Label afdrukken** in de app. Er opent een printbare pagina met één label per pagina.
+3. In het printvenster: kies de Zebra, zet de marges op *geen* en de schaal op 100 %.
+
+Labels voor een hele lijst tegelijk vind je via **Filter → Labels afdrukken**. Het label gebruikt het basisadres uit **Beheer → Adres van de app**. Vul dat in voor je labels afdrukt, anders komt er mogelijk een verkeerd adres in de QR-code.
+
+## 5. Waarschuwingen en export
+
+De app markeert automatisch sets met:
+- een profiel onder het wettelijk minimum (1,6 mm), in het rood
+- een laag profiel: onder 3 mm voor zomerbanden, onder 4 mm voor winter- en all-seasonbanden
+- banden met een DOT ouder dan 6 jaar
+- sets die langer dan 12 maanden in voorraad zijn (enkel bij status voorraad of gereserveerd)
+
+De grenzen pas je aan bij **Beheer → Waarschuwingen**. In de lijst filter je met **Filter → Waarschuwing**.
+
+**Export**: via **Filter → Excel** of **CSV** exporteer je de lijst zoals ze nu gefilterd is. Het Excel-bestand heeft een tabblad *Totalen* met de voorraadwaarde aan verkoopprijs. Voor beheerders staan daar ook de aankoopwaarde en de marge bij. Gewone gebruikers krijgen de aankoopprijzen niet in hun export.
+
+## 6. Een back-up terugzetten
 
 1. Stop de app: `schtasks /End /TN "VAG Bandenvoorraad"` (of sluit het venster).
 2. Ga naar de datamap van de app (standaard `C:\VAG\bandenvoorraad\data`).
@@ -79,7 +108,7 @@ Met de knop **Nu back-up maken** test je of de map werkt. Het resultaat van de l
 
 **Naar een nieuwe pc verhuizen**: doe de installatie (stap 1) en zet daarna een back-up terug zoals hierboven.
 
-## 5. Updaten
+## 7. Updaten
 
 ```bat
 cd C:\VAG\bandenvoorraad
@@ -99,6 +128,9 @@ src/db.js              Databaseschema en migraties
 src/sets.js            Sets: zoeken, aanmaken, wijzigen, historiek
 src/auth.js            Login met naam + pincode
 src/backup.js          Nachtelijke back-up
+src/labels.js          QR-labels (ZPL voor Zebra + printbare HTML)
+src/waarschuwingen.js  Profiel-, DOT- en stockwaarschuwingen
+src/export.js          Export naar Excel/CSV
 src/modelreeksen.js    Startlijst Mercedes-modelreeksen
 src/integraties/       Later: BBT en Wheel-Size (nu nog leeg)
 public/                De app zelf (HTML/CSS/JS, PWA)
