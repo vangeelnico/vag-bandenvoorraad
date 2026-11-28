@@ -1,0 +1,304 @@
+// VAG N.V. – Bandenvoorraad
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const multer = require('multer');
+
+const cfg = require('./src/config');
+const { db, instelling, zetInstelling } = require('./src/db');
+const auth = require('./src/auth');
+const sets = require('./src/sets');
+const backup = require('./src/backup');
+const integraties = require('./src/integraties');
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+app.use(auth.sessie);
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 2 } });
+const api = express.Router();
+
+// Fouten in async handlers netjes teruggeven.
+const h = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- Login ----------
+
+api.get('/status', (req, res) => {
+  const n = db.prepare('SELECT COUNT(*) n FROM gebruikers').get().n;
+  res.json({ ingesteld: n > 0, gebruiker: req.gebruiker || null, integraties: integraties.overzicht() });
+});
+
+// Namen tonen op het loginscherm (tikken i.p.v. typen).
+api.get('/login-namen', (req, res) => {
+  res.json(db.prepare('SELECT naam FROM gebruikers WHERE actief = 1 ORDER BY naam').all().map(r => r.naam));
+});
+
+function zetCookie(res, token) {
+  res.cookie(auth.COOKIE, token, { httpOnly: true, sameSite: 'lax', maxAge: auth.SESSIE_DAGEN * 86400000 });
+}
+
+// Eerste opstart: eerste gebruiker wordt beheerder.
+api.post('/eerste-gebruiker', (req, res) => {
+  const n = db.prepare('SELECT COUNT(*) n FROM gebruikers').get().n;
+  if (n > 0) return res.status(400).json({ fout: 'Er zijn al gebruikers.' });
+  const { naam, pin } = req.body || {};
+  if (!naam || !String(naam).trim()) return res.status(400).json({ fout: 'Geef een naam in.' });
+  if (!auth.geldigePin(pin)) return res.status(400).json({ fout: 'Pincode moet 4 tot 8 cijfers zijn.' });
+  db.prepare(`INSERT INTO gebruikers (naam, pin_hash, rol) VALUES (?, ?, 'beheerder')`).run(String(naam).trim(), auth.hashPin(pin));
+  const r = auth.login(naam, pin);
+  zetCookie(res, r.token);
+  res.json({ gebruiker: r.gebruiker });
+});
+
+api.post('/login', (req, res) => {
+  const r = auth.login(req.body?.naam, req.body?.pin);
+  if (r.fout) return res.status(401).json({ fout: r.fout });
+  zetCookie(res, r.token);
+  res.json({ gebruiker: r.gebruiker });
+});
+
+api.post('/logout', (req, res) => {
+  const t = req.cookies[auth.COOKIE];
+  if (t) db.prepare('DELETE FROM sessies WHERE token = ?').run(t);
+  res.clearCookie(auth.COOKIE);
+  res.json({ ok: true });
+});
+
+// Vanaf hier: ingelogd.
+api.use(auth.vereist);
+
+api.post('/mijn-pin', (req, res) => {
+  const { oud, nieuw } = req.body || {};
+  const g = db.prepare('SELECT * FROM gebruikers WHERE id = ?').get(req.gebruiker.id);
+  if (!require('bcryptjs').compareSync(String(oud || ''), g.pin_hash)) return res.status(400).json({ fout: 'Huidige pincode klopt niet.' });
+  if (!auth.geldigePin(nieuw)) return res.status(400).json({ fout: 'Pincode moet 4 tot 8 cijfers zijn.' });
+  db.prepare('UPDATE gebruikers SET pin_hash = ? WHERE id = ?').run(auth.hashPin(nieuw), g.id);
+  res.json({ ok: true });
+});
+
+// ---------- Sets ----------
+
+api.get('/snelkeuzes', (req, res) => res.json(sets.snelkeuzes()));
+api.get('/modelreeksen', (req, res) => {
+  res.json(db.prepare('SELECT code, naam, categorie, bouwjaren FROM modelreeksen WHERE actief = 1 ORDER BY volgorde, code').all());
+});
+
+api.get('/sets', (req, res) => res.json(sets.zoek(req.query, req.gebruiker)));
+
+// Laatste set van deze gebruiker (voor "kopieer vorige set").
+api.get('/sets/vorige', (req, res) => {
+  const r = db.prepare('SELECT id FROM sets WHERE aangemaakt_door = ? ORDER BY id DESC LIMIT 1').get(req.gebruiker.id)
+         || db.prepare('SELECT id FROM sets ORDER BY id DESC LIMIT 1').get();
+  if (!r) return res.status(404).json({ fout: 'Nog geen sets.' });
+  res.json(sets.voorGebruiker(sets.laadVolledig(r.id), req.gebruiker));
+});
+
+function zoekId(param) {
+  if (/^\d+$/.test(param)) return Number(param);
+  const r = db.prepare('SELECT id FROM sets WHERE setnr = ?').get(String(param).toUpperCase());
+  return r ? r.id : null;
+}
+
+api.get('/sets/:id', (req, res) => {
+  const id = zoekId(req.params.id);
+  const s = id && sets.laadVolledig(id);
+  if (!s) return res.status(404).json({ fout: 'Set niet gevonden' });
+  res.json(sets.voorGebruiker(s, req.gebruiker));
+});
+
+api.post('/sets', (req, res) => {
+  const r = sets.maak(req.body || {}, req.gebruiker);
+  if (r.fouten) return res.status(400).json({ fout: r.fouten.join(', ') });
+  res.json(sets.voorGebruiker(sets.laadVolledig(r.id), req.gebruiker));
+});
+
+api.put('/sets/:id', (req, res) => {
+  const id = zoekId(req.params.id);
+  if (!id) return res.status(404).json({ fout: 'Set niet gevonden' });
+  const r = sets.wijzig(id, req.body || {}, req.gebruiker);
+  if (r.fouten) return res.status(400).json({ fout: r.fouten.join(', ') });
+  if (r.fout) return res.status(r.code || 400).json({ fout: r.fout });
+  res.json(sets.voorGebruiker(sets.laadVolledig(id), req.gebruiker));
+});
+
+api.post('/sets/:id/status', (req, res) => {
+  const id = zoekId(req.params.id);
+  if (!id) return res.status(404).json({ fout: 'Set niet gevonden' });
+  const r = sets.wijzig(id, { status: req.body?.status }, req.gebruiker);
+  if (r.fouten) return res.status(400).json({ fout: r.fouten.join(', ') });
+  res.json(sets.voorGebruiker(sets.laadVolledig(id), req.gebruiker));
+});
+
+api.get('/sets/:id/historiek', (req, res) => {
+  const id = zoekId(req.params.id);
+  if (!id) return res.status(404).json({ fout: 'Set niet gevonden' });
+  res.json(sets.historiek(id, req.gebruiker));
+});
+
+api.delete('/sets/:id', auth.vereistBeheerder, (req, res) => {
+  const id = zoekId(req.params.id);
+  if (!id) return res.status(404).json({ fout: 'Set niet gevonden' });
+  db.prepare('DELETE FROM sets WHERE id = ?').run(id);
+  fs.rmSync(path.join(cfg.fotoMap, String(id)), { recursive: true, force: true });
+  res.json({ ok: true });
+});
+
+// ---------- Foto's ----------
+// De gsm verkleint zelf: 'foto' (max ~1600 px) en 'thumb' (~400 px).
+
+const TOEGELATEN = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
+
+api.post('/sets/:id/fotos', upload.fields([{ name: 'foto', maxCount: 1 }, { name: 'thumb', maxCount: 1 }]), (req, res) => {
+  const id = zoekId(req.params.id);
+  if (!id) return res.status(404).json({ fout: 'Set niet gevonden' });
+  const foto = req.files?.foto?.[0];
+  if (!foto) return res.status(400).json({ fout: 'Geen foto ontvangen' });
+  const ext = TOEGELATEN[foto.mimetype];
+  if (!ext) return res.status(400).json({ fout: 'Enkel JPG, PNG of WebP' });
+  const map = path.join(cfg.fotoMap, String(id));
+  fs.mkdirSync(map, { recursive: true });
+  const naam = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  fs.writeFileSync(path.join(map, naam + ext), foto.buffer);
+  const thumb = req.files?.thumb?.[0];
+  fs.writeFileSync(path.join(map, naam + '_t' + ext), thumb && TOEGELATEN[thumb.mimetype] ? thumb.buffer : foto.buffer);
+  const volgorde = db.prepare('SELECT COALESCE(MAX(volgorde), -1) + 1 v FROM fotos WHERE set_id = ?').get(id).v;
+  const r = db.prepare('INSERT INTO fotos (set_id, bestand, volgorde, aangemaakt_door) VALUES (?, ?, ?, ?)')
+    .run(id, `${id}/${naam}${ext}`, volgorde, req.gebruiker.id);
+  sets.logHistoriek(id, req.gebruiker.id, 'foto toegevoegd', null);
+  res.json({ id: r.lastInsertRowid, bestand: `${id}/${naam}${ext}`, volgorde });
+});
+
+api.delete('/fotos/:id', (req, res) => {
+  const f = db.prepare('SELECT * FROM fotos WHERE id = ?').get(req.params.id);
+  if (!f) return res.status(404).json({ fout: 'Foto niet gevonden' });
+  db.prepare('DELETE FROM fotos WHERE id = ?').run(f.id);
+  const p = path.join(cfg.fotoMap, f.bestand);
+  for (const x of [p, thumbPad(p)]) fs.rmSync(x, { force: true });
+  sets.logHistoriek(f.set_id, req.gebruiker.id, 'foto verwijderd', null);
+  res.json({ ok: true });
+});
+
+api.post('/sets/:id/fotos/volgorde', (req, res) => {
+  const id = zoekId(req.params.id);
+  const ids = (req.body?.ids || []).map(Number);
+  const upd = db.prepare('UPDATE fotos SET volgorde = ? WHERE id = ? AND set_id = ?');
+  db.transaction(() => ids.forEach((fid, i) => upd.run(i, fid, id)))();
+  res.json({ ok: true });
+});
+
+function thumbPad(p) { return p.replace(/(\.[a-z]+)$/i, '_t$1'); }
+
+// ---------- Beheer ----------
+
+api.get('/gebruikers', auth.vereistBeheerder, (req, res) => {
+  res.json(db.prepare('SELECT id, naam, rol, actief, aangemaakt_op FROM gebruikers ORDER BY naam').all());
+});
+
+api.post('/gebruikers', auth.vereistBeheerder, (req, res) => {
+  const { naam, pin, rol } = req.body || {};
+  if (!naam || !String(naam).trim()) return res.status(400).json({ fout: 'Geef een naam in.' });
+  if (!auth.geldigePin(pin)) return res.status(400).json({ fout: 'Pincode moet 4 tot 8 cijfers zijn.' });
+  try {
+    db.prepare('INSERT INTO gebruikers (naam, pin_hash, rol) VALUES (?, ?, ?)')
+      .run(String(naam).trim(), auth.hashPin(pin), rol === 'beheerder' ? 'beheerder' : 'gebruiker');
+  } catch (e) {
+    return res.status(400).json({ fout: 'Die naam bestaat al.' });
+  }
+  res.json({ ok: true });
+});
+
+api.put('/gebruikers/:id', auth.vereistBeheerder, (req, res) => {
+  const g = db.prepare('SELECT * FROM gebruikers WHERE id = ?').get(req.params.id);
+  if (!g) return res.status(404).json({ fout: 'Gebruiker niet gevonden' });
+  const { pin, rol, actief } = req.body || {};
+  const nieuweRol = rol === undefined ? g.rol : (rol === 'beheerder' ? 'beheerder' : 'gebruiker');
+  const nieuwActief = actief === undefined ? g.actief : (actief ? 1 : 0);
+  // Laatste beheerder niet weghalen.
+  if (g.rol === 'beheerder' && (nieuweRol !== 'beheerder' || !nieuwActief)) {
+    const n = db.prepare(`SELECT COUNT(*) n FROM gebruikers WHERE rol = 'beheerder' AND actief = 1 AND id != ?`).get(g.id).n;
+    if (n === 0) return res.status(400).json({ fout: 'Er moet minstens één actieve beheerder blijven.' });
+  }
+  if (pin !== undefined && pin !== '') {
+    if (!auth.geldigePin(pin)) return res.status(400).json({ fout: 'Pincode moet 4 tot 8 cijfers zijn.' });
+    db.prepare('UPDATE gebruikers SET pin_hash = ? WHERE id = ?').run(auth.hashPin(pin), g.id);
+  }
+  db.prepare('UPDATE gebruikers SET rol = ?, actief = ? WHERE id = ?').run(nieuweRol, nieuwActief, g.id);
+  if (!nieuwActief) db.prepare('DELETE FROM sessies WHERE gebruiker_id = ?').run(g.id);
+  res.json({ ok: true });
+});
+
+api.get('/backup', auth.vereistBeheerder, (req, res) => res.json(backup.status()));
+api.post('/backup/nu', auth.vereistBeheerder, h(async (req, res) => res.json(await backup.maakBackup())));
+
+api.put('/instellingen', auth.vereistBeheerder, (req, res) => {
+  const b = req.body || {};
+  if (b.backup_map !== undefined) {
+    const map = String(b.backup_map).trim();
+    if (map) {
+      try { fs.mkdirSync(map, { recursive: true }); fs.accessSync(map, fs.constants.W_OK); }
+      catch (e) { return res.status(400).json({ fout: `Kan niet schrijven naar die map: ${e.message}` }); }
+    }
+    zetInstelling('backup_map', map);
+  }
+  if (b.backup_uur !== undefined) {
+    if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(b.backup_uur)) return res.status(400).json({ fout: 'Uur als UU:MM, bv. 02:00' });
+    zetInstelling('backup_uur', b.backup_uur);
+  }
+  if (b.backup_bewaar_dagen !== undefined) zetInstelling('backup_bewaar_dagen', Math.max(1, parseInt(b.backup_bewaar_dagen, 10) || 30));
+  if (b.basis_url !== undefined) zetInstelling('basis_url', String(b.basis_url).trim().replace(/\/+$/, ''));
+  backup.plan();
+  res.json({ ok: true, backup: backup.status(), basis_url: instelling('basis_url', cfg.basisUrl) });
+});
+
+api.get('/instellingen', auth.vereistBeheerder, (req, res) => {
+  res.json({ backup: backup.status(), basis_url: instelling('basis_url', cfg.basisUrl) || '', adressen: lokaleAdressen() });
+});
+
+// ---------- Integraties (later) ----------
+api.get('/wagen', h(async (req, res) => {
+  res.json(await integraties.bbt.zoekWagen({ nummerplaat: req.query.plaat, chassisnummer: req.query.vin }));
+}));
+
+api.use((req, res) => res.status(404).json({ fout: 'Onbekende API-route' }));
+app.use('/api', api);
+
+// Foto's enkel voor ingelogde gebruikers.
+app.use('/fotos', auth.vereist, express.static(cfg.fotoMap, { maxAge: '30d', immutable: true }));
+
+// QR-code van een set → open de set in de app.
+app.get('/s/:setnr', (req, res) => res.redirect(`/#/set/${encodeURIComponent(req.params.setnr.toUpperCase())}`));
+
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders: (res, p) => { if (/\.(html|js|css|webmanifest)$/.test(p)) res.setHeader('Cache-Control', 'no-cache'); }
+}));
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (err instanceof multer.MulterError) return res.status(400).json({ fout: `Upload mislukt: ${err.message}` });
+  res.status(500).json({ fout: 'Er liep iets mis op de server.' });
+});
+
+function lokaleAdressen() {
+  const r = [];
+  for (const lijst of Object.values(os.networkInterfaces())) {
+    for (const a of lijst || []) if (a.family === 'IPv4' && !a.internal) r.push(`http://${a.address}:${cfg.poort}`);
+  }
+  return r;
+}
+
+if (require.main === module) {
+  app.listen(cfg.poort, '0.0.0.0', () => {
+    console.log(`Bandenvoorraad VAG N.V. draait op poort ${cfg.poort}`);
+    console.log(`  Op deze pc:     http://localhost:${cfg.poort}`);
+    for (const a of lokaleAdressen()) console.log(`  Via het netwerk: ${a}`);
+    console.log(`  Data:           ${cfg.dataMap}`);
+    backup.plan();
+  });
+}
+
+module.exports = app;

@@ -1,0 +1,7 @@
+{
+  "poort": 8080,
+  "dataMap": "data",
+  "backupMap": "",
+  "backupUur": "02:00",
+  "backupBewaarDagen": 30
+}

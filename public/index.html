@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="nl-BE">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Bandenvoorraad VAG</title>
+  <meta name="theme-color" content="#003a70">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Banden VAG">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbalk">
+    <button class="terug" id="terug" hidden aria-label="Terug">‹</button>
+    <h1 id="titel">Bandenvoorraad</h1>
+    <span class="wie" id="wie"></span>
+  </header>
+  <main id="app"><p class="laden">Laden…</p></main>
+  <nav class="onderbalk" id="nav" hidden>
+    <a href="#/" data-nav="lijst"><span class="ico">☰</span>Voorraad</a>
+    <a href="#/nieuw" data-nav="nieuw" class="nieuw"><span class="ico">＋</span>Nieuwe set</a>
+    <a href="#/beheer" data-nav="beheer"><span class="ico">⚙</span><span id="nav-beheer">Profiel</span></a>
+  </nav>
+  <div id="toast" class="toast" hidden></div>
+  <div id="lightbox" class="lightbox" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
