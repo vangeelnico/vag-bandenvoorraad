@@ -97,7 +97,26 @@ De grenzen pas je aan bij **Beheer → Waarschuwingen**. In de lijst filter je m
 
 **Export**: via **Filter → Excel** of **CSV** exporteer je de lijst zoals ze nu gefilterd is. Het Excel-bestand heeft een tabblad *Totalen* met de voorraadwaarde aan verkoopprijs. Voor beheerders staan daar ook de aankoopwaarde en de marge bij. Gewone gebruikers krijgen de aankoopprijzen niet in hun export.
 
-## 6. Een back-up terugzetten
+## 6. Pastabel en suggesties "past op"
+
+Bij een set kan je zelf aanduiden op welke modelreeksen ze past. Daarnaast stelt de app reeksen voor. Een voorstel verschijnt altijd als **"Mogelijk passend – controleer COC/EPC"** en is nooit een zekerheid.
+
+Een voorstel komt uit twee bronnen:
+1. **De pastabel** (Beheer → Pastabel). Per modelreeks staan daar de toegelaten velgdiameter, de breedte (J), het ET-bereik, de bandenmaten, de steekcirkel en het naafgat, apart voor de voor- en achteras.
+   De app vergelijkt per set:
+   - steekcirkel en naafgat (is het naafgat groter, dan meldt de app dat er centreerringen nodig zijn)
+   - diameter
+   - breedte
+   - ET (tot 3 mm buiten het bereik geeft een opmerking)
+   - de bandenmaat
+   Bij een gemengde set moeten zowel de voor- als de achteras passen.
+2. **Het A-nummer** van een originele velg. A**206**4012300 wijst bijvoorbeeld op reeks 206 (W206/S206).
+
+De pastabel is vooraf ingevuld met richtwaarden voor de gangbare Mercedes-reeksen. **Elke rij staat op "na te kijken"** tot iemand ze controleert met de COC of EPC en op **Bevestigen** drukt. Wijzig je een rij, dan komt ze terug op "na te kijken", tenzij je kiest voor *Bewaren + bevestigen*. Beheerders kunnen rijen verwijderen en modelreeksen toevoegen of verbergen.
+
+In het overzicht vind je via **Filter → Past op** + **"+ mogelijk passend"** ook de sets die volgens de pastabel mogelijk passen.
+
+## 7. Een back-up terugzetten
 
 1. Stop de app: `schtasks /End /TN "VAG Bandenvoorraad"` (of sluit het venster).
 2. Ga naar de datamap van de app (standaard `C:\VAG\bandenvoorraad\data`).
@@ -108,7 +127,7 @@ De grenzen pas je aan bij **Beheer → Waarschuwingen**. In de lijst filter je m
 
 **Naar een nieuwe pc verhuizen**: doe de installatie (stap 1) en zet daarna een back-up terug zoals hierboven.
 
-## 7. Updaten
+## 8. Updaten
 
 ```bat
 cd C:\VAG\bandenvoorraad
@@ -131,6 +150,8 @@ src/backup.js          Nachtelijke back-up
 src/labels.js          QR-labels (ZPL voor Zebra + printbare HTML)
 src/waarschuwingen.js  Profiel-, DOT- en stockwaarschuwingen
 src/export.js          Export naar Excel/CSV
+src/suggesties.js      Suggesties "mogelijk passend"
+src/pastabel-start.js  Startgegevens pastabel (na te kijken)
 src/modelreeksen.js    Startlijst Mercedes-modelreeksen
 src/integraties/       Later: BBT en Wheel-Size (nu nog leeg)
 public/                De app zelf (HTML/CSS/JS, PWA)

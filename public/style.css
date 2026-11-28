@@ -243,3 +243,17 @@ table.profiel th, table.profiel td { padding: 8px 4px; text-align: center; borde
 .reeksen button b { display: block; font-size: 16px; }
 .reeksen button.aan { border-color: var(--blauw); background: var(--blauw-licht); }
 @media (min-width: 700px) { .galerij img { height: 360px; } }
+
+/* Suggesties & pastabel */
+.sugblok { margin-top: 12px; border: 2px dashed var(--geel-donker); border-radius: var(--radius); padding: 10px 12px; }
+.sugkop { font-weight: 800; font-size: 14px; text-transform: uppercase; letter-spacing: .03em; color: #8a6500; margin-bottom: 6px; }
+@media (prefers-color-scheme: dark) { .sugkop { color: var(--geel); } }
+.sugrij { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--rand); }
+.sugrij:first-of-type { border-top: 0; }
+.sugrij .tag { margin-left: 4px; }
+.sugrij > button { white-space: nowrap; flex: none; }
+.tag { white-space: nowrap; }
+.tag.mogelijk { background: #fff1c2; color: #7a5600; border: 1px dashed #c99700; text-transform: none; }
+.klikrij { cursor: pointer; }
+.klikrij:active { background: var(--blauw-licht); }
+.bewerkrij { border: 2px solid var(--blauw-2); }

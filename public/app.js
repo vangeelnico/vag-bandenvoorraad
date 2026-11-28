@@ -152,7 +152,9 @@ const routes = [
   [/^#\/nieuw(?:\?(.*))?$/, m => schermWizard(null, m[1])],
   [/^#\/set\/([^/?]+)\/bewerk(?:\?.*)?$/, m => schermWizard(decodeURIComponent(m[1]))],
   [/^#\/set\/([^/]+)$/, m => schermDetail(decodeURIComponent(m[1]))],
-  [/^#\/beheer$/, schermBeheer]
+  [/^#\/beheer$/, schermBeheer],
+  [/^#\/pastabel$/, schermPastabel],
+  [/^#\/pastabel\/([^/]+)$/, m => schermPastabelReeks(decodeURIComponent(m[1]))]
 ];
 
 async function router() {
@@ -165,7 +167,7 @@ async function router() {
   $('#nav').hidden = !staat.gebruiker;
   $('#wie').textContent = staat.gebruiker ? staat.gebruiker.naam : '';
   $('#nav-beheer').textContent = staat.gebruiker?.beheerder ? 'Beheer' : 'Profiel';
-  const actief = hash.startsWith('#/nieuw') ? 'nieuw' : hash.startsWith('#/beheer') ? 'beheer' : 'lijst';
+  const actief = hash.startsWith('#/nieuw') ? 'nieuw' : (hash.startsWith('#/beheer') || hash.startsWith('#/pastabel')) ? 'beheer' : 'lijst';
   $$('#nav a').forEach(a => a.classList.toggle('actief', a.dataset.nav === actief));
   window.scrollTo(0, 0);
   for (const [re, fn] of routes) {
@@ -282,6 +284,7 @@ async function schermLijst() {
         ${sel('inch', 'Inch', { '': 'Alle', ...Object.fromEntries(sk.inch.map(i => [i, i + '"'])) })}
         <div class="veld"><label for="f-maat">Bandenmaat</label><input id="f-maat" list="maten" placeholder="bv. 225/45 R18" value="${esc(f.maat || '')}"></div>
         ${sel('reeks', 'Past op', { '': 'Alle', ...Object.fromEntries(staat.reeksen.map(r => [r.code, `${r.code} ${r.naam}`])) })}
+        ${sel('suggesties', 'Bij "past op"', { '': 'Enkel aangeduid', '1': '+ mogelijk passend' })}
         ${sel('status', 'Status', { actief: 'Voorraad + gereserveerd', alle: 'Alle', ...STATUS })}
         ${sel('rek', 'Rek', { '': 'Alle', ...Object.fromEntries(sk.rekken.map(r => [r, r])) })}
         ${sel('waarschuwing', 'Waarschuwing', { '': 'Alle sets', alle: 'Met waarschuwing', wettelijk: 'Profiel < 1,6 mm', profiel: 'Profiel laag', dot: 'DOT ouder dan 6 jaar', stock: 'Lang in voorraad' })}
@@ -365,6 +368,7 @@ function kaart(s) {
         <span class="tag type">${s.aantal}× ${esc(TYPE[s.type])}</span>
         ${s.seizoen ? `<span class="tag ${s.seizoen}">${esc(SEIZOEN[s.seizoen])}</span>` : ''}
         ${s.status !== 'voorraad' ? `<span class="tag st-${s.status}">${esc(STATUS[s.status])}</span>` : ''}
+        ${s.suggestie ? `<span class="tag mogelijk" title="Mogelijk passend – controleer COC/EPC">mogelijk ${esc(s.suggestie.code)}</span>` : ''}
         ${s.waarschuwingen.length ? `<span class="tag w-${s.waarschuwingen.some(w => w.ernst === 'rood') ? 'rood' : 'oranje'}" title="${esc(s.waarschuwingen.map(w => w.tekst).join('\n'))}">⚠ ${esc(KORT[s.waarschuwingen[0].code])}${s.waarschuwingen.length > 1 ? ' +' + (s.waarschuwingen.length - 1) : ''}</span>` : ''}
       </div>
       <div class="onder"><span>${loc ? '📍 ' + esc(loc) : ''}</span><span class="prijs">${s.verkoopprijs != null ? euro(s.verkoopprijs) : ''}</span></div>
@@ -437,7 +441,8 @@ async function schermDetail(nr) {
     ${bandInfo}${velgInfo}
 
     <div class="blok"><h3>Past op</h3>
-      ${s.past_op.length ? `<div class="chips">${s.past_op.map(c => `<span class="chip klein">${esc(reeksNaam(c))}</span>`).join('')}</div>` : '<p class="hint">Nog niets aangeduid.</p>'}
+      ${s.past_op.length ? `<div class="chips">${s.past_op.map(c => `<span class="chip klein aan">${esc(reeksNaam(c))}</span>`).join('')}</div>` : '<p class="hint">Nog niets aangeduid.</p>'}
+      <div id="sug"></div>
     </div>
 
     ${s.notities || s.schade ? `<div class="blok">
@@ -485,11 +490,38 @@ async function schermDetail(nr) {
     catch (e) { toast(e.message, true); }
   };
 
+  api(`/sets/${s.id}/suggesties`).then(lijst => {
+    const el = $('#sug'); if (!el) return;
+    el.innerHTML = suggestieHtml(lijst.filter(x => !x.reeds_aangeduid), true);
+    $$('[data-voegtoe]', el).forEach(btn => (btn.onclick = async () => {
+      try {
+        await api(`/sets/${s.id}`, { method: 'PUT', body: { past_op: [...s.past_op, btn.dataset.voegtoe] } });
+        toast(`${btn.dataset.voegtoe} toegevoegd aan "past op"`); schermDetail(nr);
+      } catch (e) { toast(e.message, true); }
+    }));
+  }).catch(() => {});
+
   const hist = await api(`/sets/${s.id}/historiek`);
   $('#hist').innerHTML = hist.map(h => `<li><div><b>${esc(h.gebruiker || '?')}</b> – ${esc(h.actie === 'status' ? 'status gewijzigd' : h.actie)}
       <span class="wanneer">· ${datum(h.tijdstip)}</span></div>
       ${h.details.length ? `<ul>${h.details.map(d => `<li>${esc(d.label)}: ${esc(toonWaarde(d.veld, d.oud))} → ${esc(toonWaarde(d.veld, d.nieuw))}</li>`).join('')}</ul>` : ''}</li>`).join('')
     || '<li class="hint">Geen wijzigingen.</li>';
+}
+
+// Lijst "mogelijk passend". Nooit als zekerheid tonen.
+function suggestieHtml(lijst, knoppen) {
+  if (!lijst.length) return '';
+  return `<div class="sugblok">
+    <div class="sugkop">Mogelijk passend – controleer COC/EPC</div>
+    ${lijst.map(x => `<div class="sugrij">
+      <div><b>${esc(x.code)}</b> ${esc(x.naam)}
+        ${x.bevestigd ? '<span class="tag st-voorraad">tabel bevestigd</span>' : x.bron === 'tabel' ? '<span class="tag st-gereserveerd">tabel na te kijken</span>' : ''}
+        ${x.anummer ? '<span class="tag type">A-nummer</span>' : ''}
+        ${x.opmerkingen.filter(o => !o.startsWith('A-nummer')).length ? `<div class="hint" style="margin:2px 0 0">${esc(x.opmerkingen.filter(o => !o.startsWith('A-nummer')).join(' · '))}</div>` : ''}
+      </div>
+      ${knoppen ? `<button class="chip klein" data-voegtoe="${esc(x.code)}">＋ past op</button>` : ''}
+    </div>`).join('')}
+  </div>`;
 }
 
 function toonWaarde(veld, w) {
@@ -737,6 +769,7 @@ async function schermWizard(nr, query) {
       </div>
       <div class="blok"><h2>Past op</h2>
         <p class="hint" style="margin-top:0">Duid de modelreeksen aan waarop deze set past.</p>
+        <div id="wsug"></div>
         <input type="search" class="zoekreeks" id="zoekreeks" placeholder="Zoek reeks, bv. W206 of GLC" value="${esc(zoekReeks)}">
         <div class="reeksen">${reeksen.map(r => `<button data-reeks="${esc(r.code)}" class="${s.past_op.includes(r.code) ? 'aan' : ''}"><b>${esc(r.code)}</b>${esc(r.naam)}</button>`).join('')}</div>
       </div>
@@ -795,6 +828,16 @@ async function schermWizard(nr, query) {
       s.past_op = s.past_op.includes(c) ? s.past_op.filter(y => y !== c) : [...s.past_op, c];
       x.classList.toggle('aan');
     }));
+    const ws = $('#wsug');
+    if (ws) api('/suggesties', { method: 'POST', body: s }).then(lijst => {
+      lijst = lijst.filter(x => !s.past_op.includes(x.code));
+      if (!$('#wsug')) return;
+      $('#wsug').innerHTML = suggestieHtml(lijst, true);
+      $$('#wsug [data-voegtoe]').forEach(btn => (btn.onclick = () => {
+        if (!s.past_op.includes(btn.dataset.voegtoe)) s.past_op.push(btn.dataset.voegtoe);
+        teken();
+      }));
+    }).catch(() => {});
     const zr = $('#zoekreeks');
     if (zr) zr.oninput = () => {
       stapLocatie.zoek = zr.value;
@@ -953,6 +996,9 @@ async function schermBeheer() {
     <div class="veld"><label>Nieuwe pincode</label><input type="password" inputmode="numeric" id="p-nieuw"></div></div>
     <div class="knoprij"><button class="knop" id="p-wijzig">Pincode wijzigen</button><button class="knop gevaar" id="afmelden">Afmelden</button></div></div>`;
 
+  html += `<div class="blok"><h2>Pastabel</h2>
+    <p class="hint" style="margin-top:0">Toegelaten velg- en bandenmaten per modelreeks. Hiermee stelt de app voor op welke wagens een set mogelijk past.</p>
+    <a class="knop" href="#/pastabel">Pastabel openen</a></div>`;
   if (b) {
     const [gebruikers, inst] = await Promise.all([api('/gebruikers'), api('/instellingen')]);
     const l = inst.backup.laatste;
@@ -1058,6 +1104,141 @@ async function schermBeheer() {
     try { await api('/instellingen', { method: 'PUT', body: { basis_url: $('#basis').value } }); toast('Bewaard'); }
     catch (e) { toast(e.message, true); }
   };
+}
+
+// ---------- Pastabel ----------
+
+async function schermPastabel() {
+  titel('Pastabel', true);
+  const lijst = await api('/pastabel/overzicht');
+  const b = staat.gebruiker.beheerder;
+  const nate = lijst.reduce((t, r) => t + (r.rijen - (r.bevestigd || 0)), 0);
+  app.innerHTML = `
+    <div class="waarsch">Startgegevens zijn richtwaarden. Kijk elke rij na met COC/EPC en bevestig ze. Nog ${nate} rij${nate === 1 ? '' : 'en'} na te kijken.</div>
+    <div class="blok"><table class="tabel">
+      ${['PW', 'LCV'].map(cat => `<tr><th colspan="2">${cat === 'PW' ? 'Personenwagens' : 'Bestelwagens'}</th></tr>
+        ${lijst.filter(r => r.categorie === cat).map(r => `<tr class="klikrij" data-code="${esc(r.code)}">
+          <td><b>${esc(r.code)}</b> ${esc(r.naam)}${r.actief ? '' : ' <span class="hint">(inactief)</span>'}<br><span class="hint">${esc(r.bouwjaren || '')}</span></td>
+          <td style="text-align:right;white-space:nowrap">${!r.rijen ? '<span class="hint">geen maten</span>'
+            : r.bevestigd === r.rijen ? '<span class="tag st-voorraad">bevestigd</span>'
+            : `<span class="tag st-gereserveerd">${r.rijen - (r.bevestigd || 0)} na te kijken</span>`} ›</td></tr>`).join('')}`).join('')}
+    </table></div>
+    ${b ? `<div class="blok"><h2>Modelreeks toevoegen</h2>
+      <div class="rij"><div class="veld"><label>Code</label><input id="m-code" placeholder="bv. W177" autocapitalize="characters"></div>
+        <div class="veld"><label>Naam</label><input id="m-naam" placeholder="bv. A-Klasse"></div></div>
+      <div class="rij"><div class="veld"><label>Categorie</label><select id="m-cat"><option value="PW">Personenwagen</option><option value="LCV">Bestelwagen</option></select></div>
+        <div class="veld"><label>Bouwjaren</label><input id="m-jaar" placeholder="bv. 2018–"></div></div>
+      <button class="knop primair" id="m-maak">Toevoegen</button></div>` : ''}`;
+  $$('[data-code]').forEach(r => (r.onclick = () => (location.hash = '#/pastabel/' + encodeURIComponent(r.dataset.code))));
+  const mk = $('#m-maak');
+  if (mk) mk.onclick = async () => {
+    try {
+      await api('/modelreeksen', { method: 'POST', body: { code: $('#m-code').value, naam: $('#m-naam').value, categorie: $('#m-cat').value, bouwjaren: $('#m-jaar').value } });
+      staat.reeksen = null; toast('Modelreeks toegevoegd'); schermPastabel();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+async function schermPastabelReeks(code) {
+  titel('Pastabel ' + code, true);
+  const [overzicht, rijen] = await Promise.all([api('/pastabel/overzicht'), api('/pastabel?code=' + encodeURIComponent(code))]);
+  const reeks = overzicht.find(r => r.code === code);
+  if (!reeks) throw new Error('Modelreeks niet gevonden');
+  const b = staat.gebruiker.beheerder;
+  const AS = { VA: 'voor + achter', V: 'vooras', A: 'achteras' };
+  let bewerk = null; // id of 'nieuw'
+
+  const veld = (id, label, w, extra = '') => `<div class="veld"><label>${label}</label><input id="${id}" value="${esc(w ?? '')}" ${extra}></div>`;
+  const form = r => `<div class="blok bewerkrij">
+      <div class="veld"><span class="lbl">As</span><div class="seg" id="r-as">${Object.entries(AS).map(([k, v]) => `<button data-as="${k}" class="${(r.as_code || 'VA') === k ? 'aan' : ''}">${v}</button>`).join('')}</div></div>
+      <div class="rij rij3">${veld('r-d', 'Inch', r.velg_diameter, 'inputmode="numeric"')}${veld('r-jmin', 'J min', getal(r.velg_breedte_min), 'inputmode="decimal"')}${veld('r-jmax', 'J max', getal(r.velg_breedte_max), 'inputmode="decimal"')}</div>
+      <div class="rij">${veld('r-etmin', 'ET min', r.et_min, 'inputmode="numeric"')}${veld('r-etmax', 'ET max', r.et_max, 'inputmode="numeric"')}</div>
+      ${veld('r-maten', 'Bandenmaten (komma-gescheiden)', r.bandenmaten, 'placeholder="225/45 R18, 245/40 R18"')}
+      <div class="rij">${veld('r-steek', 'Steekcirkel', r.steekcirkel ?? rijen[0]?.steekcirkel ?? '5x112')}${veld('r-naaf', 'Naafgat', getal(r.naafgat ?? rijen[0]?.naafgat ?? 66.6), 'inputmode="decimal"')}</div>
+      ${veld('r-opm', 'Opmerking', r.opmerking)}
+      <div class="knoprij"><button class="knop" id="r-annuleer">Annuleren</button><button class="knop" id="r-bewaar">Bewaren</button><button class="knop primair" id="r-bevestig">Bewaren + bevestigen</button></div>
+      ${b && r.id ? `<div class="knoprij" style="margin-top:8px"><button class="knop gevaar" id="r-weg">Rij verwijderen</button></div>` : ''}
+    </div>`;
+
+  function teken() {
+    const nate = rijen.filter(r => r.status !== 'bevestigd').length;
+    app.innerHTML = `
+      <div class="kop-detail"><span class="setnr">${esc(code)}</span><span>${esc(reeks.naam)}</span></div>
+      <p class="hint">Mogelijke suggesties blijven altijd "mogelijk passend – controleer COC/EPC", ook als een rij bevestigd is.</p>
+      ${rijen.length && nate ? `<div class="knoprij"><button class="knop geel" id="alles">✓ Alle ${nate} rijen bevestigen</button></div>` : ''}
+      ${rijen.map(r => bewerk === r.id ? form(r) : `<div class="blok">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+          <div><b style="font-size:18px">${r.velg_diameter}"</b> · ${AS[r.as_code]}<br>
+            ${r.velg_breedte_min != null ? `${getal(r.velg_breedte_min)}${r.velg_breedte_max != null && r.velg_breedte_max !== r.velg_breedte_min ? '–' + getal(r.velg_breedte_max) : ''}J` : 'J ?'}
+            · ET ${r.et_min ?? '?'}${r.et_max != null && r.et_max !== r.et_min ? '–' + r.et_max : ''}
+            · ${esc(r.steekcirkel || '?')} / ${esc(getal(r.naafgat) || '?')}
+            <div style="font-weight:700;margin-top:4px">${esc(r.bandenmaten || 'geen bandenmaten')}</div>
+            ${r.opmerking ? `<div class="hint">${esc(r.opmerking)}</div>` : ''}
+            <div class="hint">${r.status === 'bevestigd' ? `✔ bevestigd door ${esc(r.bevestigd_door_naam || '?')} op ${datum(r.bevestigd_op)}` : 'na te kijken'}</div>
+          </div>
+          <span class="tag ${r.status === 'bevestigd' ? 'st-voorraad' : 'st-gereserveerd'}">${r.status === 'bevestigd' ? 'bevestigd' : 'na te kijken'}</span>
+        </div>
+        <div class="knoprij" style="margin-top:10px">
+          <button class="knop" data-bewerk="${r.id}">✎ Wijzigen</button>
+          ${r.status !== 'bevestigd' ? `<button class="knop primair" data-bevestig="${r.id}">✓ Bevestigen</button>` : ''}
+        </div></div>`).join('')}
+      ${bewerk === 'nieuw' ? form({}) : `<div class="knoprij"><button class="knop" id="nieuwrij">＋ Maat toevoegen</button></div>`}
+      ${b ? `<div class="blok" style="margin-top:20px"><h3>Modelreeks</h3>
+        <div class="rij">${veld('m-naam', 'Naam', reeks.naam)}${veld('m-jaar', 'Bouwjaren', reeks.bouwjaren)}</div>
+        <div class="knoprij"><button class="knop" id="m-bewaar">Bewaren</button>
+          <button class="knop ${reeks.actief ? 'gevaar' : ''}" id="m-actief">${reeks.actief ? 'Verbergen (inactief)' : 'Terug activeren'}</button></div></div>` : ''}`;
+    koppel();
+  }
+
+  async function herlaad() { rijen.splice(0, rijen.length, ...(await api('/pastabel?code=' + encodeURIComponent(code)))); bewerk = null; teken(); }
+
+  function koppel() {
+    $$('[data-bewerk]').forEach(x => (x.onclick = () => { bewerk = Number(x.dataset.bewerk); teken(); }));
+    $$('[data-bevestig]').forEach(x => (x.onclick = async () => {
+      try { await api(`/pastabel/${x.dataset.bevestig}/bevestig`, { method: 'POST' }); toast('Bevestigd'); herlaad(); } catch (e) { toast(e.message, true); }
+    }));
+    const al = $('#alles');
+    if (al) al.onclick = async () => {
+      if (!confirm(`Heb je alle rijen van ${code} nagekeken met COC/EPC?`)) return;
+      try { const r = await api(`/pastabel/reeks/${encodeURIComponent(code)}/bevestig`, { method: 'POST' }); toast(`${r.aantal} rijen bevestigd`); herlaad(); } catch (e) { toast(e.message, true); }
+    };
+    const nr = $('#nieuwrij'); if (nr) nr.onclick = () => { bewerk = 'nieuw'; teken(); };
+    if ($('#r-as')) {
+      let as = $('#r-as .aan').dataset.as;
+      $$('#r-as button').forEach(x => (x.onclick = () => { as = x.dataset.as; $$('#r-as button').forEach(y => y.classList.toggle('aan', y === x)); }));
+      const body = bevestig => ({ code, as_code: as, velg_diameter: $('#r-d').value, velg_breedte_min: $('#r-jmin').value, velg_breedte_max: $('#r-jmax').value,
+        et_min: $('#r-etmin').value, et_max: $('#r-etmax').value, bandenmaten: $('#r-maten').value, steekcirkel: $('#r-steek').value,
+        naafgat: $('#r-naaf').value, opmerking: $('#r-opm').value, bevestig });
+      const bewaar = async bevestig => {
+        try {
+          if (bewerk === 'nieuw') {
+            const r = await api('/pastabel', { method: 'POST', body: body(false) });
+            if (bevestig) await api(`/pastabel/${r.id}/bevestig`, { method: 'POST' });
+          } else await api('/pastabel/' + bewerk, { method: 'PUT', body: body(bevestig) });
+          toast(bevestig ? 'Bewaard en bevestigd' : 'Bewaard – staat op "na te kijken"'); herlaad();
+        } catch (e) { toast(e.message, true); }
+      };
+      $('#r-bewaar').onclick = () => bewaar(false);
+      $('#r-bevestig').onclick = () => bewaar(true);
+      $('#r-annuleer').onclick = () => { bewerk = null; teken(); };
+      const weg = $('#r-weg');
+      if (weg) weg.onclick = async () => {
+        if (!confirm('Deze rij verwijderen?')) return;
+        try { await api('/pastabel/' + bewerk, { method: 'DELETE' }); herlaad(); } catch (e) { toast(e.message, true); }
+      };
+    }
+    const mb = $('#m-bewaar');
+    if (mb) mb.onclick = async () => {
+      try { await api('/modelreeksen/' + encodeURIComponent(code), { method: 'PUT', body: { naam: $('#m-naam').value, bouwjaren: $('#m-jaar').value } }); staat.reeksen = null; toast('Bewaard'); }
+      catch (e) { toast(e.message, true); }
+    };
+    const ma = $('#m-actief');
+    if (ma) ma.onclick = async () => {
+      try { await api('/modelreeksen/' + encodeURIComponent(code), { method: 'PUT', body: { actief: !reeks.actief } }); staat.reeksen = null; reeks.actief = !reeks.actief; toast('Aangepast'); teken(); }
+      catch (e) { toast(e.message, true); }
+    };
+  }
+  teken();
 }
 
 // ---------- Start ----------

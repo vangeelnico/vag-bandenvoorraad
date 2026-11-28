@@ -1,6 +1,7 @@
 // Logica rond sets: lezen, zoeken, aanmaken, wijzigen, historiek.
 const { db } = require('./db');
 const waarschuwingen = require('./waarschuwingen');
+const suggesties = require('./suggesties');
 
 const TYPES = ['banden', 'velgen', 'wielen'];
 const STATUSSEN = ['voorraad', 'gereserveerd', 'verkocht', 'gemonteerd', 'afgevoerd'];
@@ -167,7 +168,7 @@ function zoek(f, gebruiker) {
                AND (@mh IS NULL OR x.band_hoogte = @mh) AND (@mi IS NULL OR x.band_inch = @mi))`);
     Object.assign(p, { mb: maat.b, mh: maat.h, mi: maat.i });
   }
-  if (f.reeks) {
+  if (f.reeks && !f.suggesties) {
     waar.push('EXISTS (SELECT 1 FROM set_past_op po WHERE po.set_id = s.id AND po.code = @reeks)');
     p.reeks = f.reeks;
   }
@@ -209,6 +210,16 @@ function zoek(f, gebruiker) {
   for (const x of fotos) { const s = per.get(x.set_id); if (!s.foto) s.foto = x.bestand; s.aantal_fotos++; }
   for (const x of past) per.get(x.set_id).past_op.push(x.code);
   let resultaat = rijen.map(s => voorGebruiker(verrijk(s), gebruiker));
+  if (f.reeks && f.suggesties) {
+    // Handmatig aangeduid OF mogelijk passend volgens de pastabel / het A-nummer
+    const cache = {};
+    resultaat = resultaat.filter(s => {
+      if (s.past_op.includes(f.reeks)) return true;
+      const sug = suggesties.voorSet(s, cache).find(x => x.code === f.reeks);
+      if (sug) s.suggestie = sug;
+      return !!sug;
+    });
+  }
   if (f.waarschuwing) {
     resultaat = resultaat.filter(s => f.waarschuwing === 'alle' || f.waarschuwing === '1'
       ? s.waarschuwingen.length : s.waarschuwingen.some(w => w.code === f.waarschuwing));

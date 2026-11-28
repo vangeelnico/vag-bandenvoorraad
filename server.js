@@ -16,6 +16,7 @@ const integraties = require('./src/integraties');
 const labels = require('./src/labels');
 const exporteer = require('./src/export');
 const waarschuwingen = require('./src/waarschuwingen');
+const suggesties = require('./src/suggesties');
 
 const app = express();
 app.disable('x-powered-by');
@@ -195,6 +196,115 @@ api.post('/sets/:id/fotos/volgorde', (req, res) => {
 });
 
 function thumbPad(p) { return p.replace(/(\.[a-z]+)$/i, '_t$1'); }
+
+// ---------- Suggesties & pastabel ----------
+
+api.post('/suggesties', (req, res) => res.json(suggesties.voorSet(req.body || {})));
+api.get('/sets/:id/suggesties', (req, res) => {
+  const id = zoekId(req.params.id);
+  const s = id && sets.laadVolledig(id);
+  if (!s) return res.status(404).json({ fout: 'Set niet gevonden' });
+  res.json(suggesties.voorSet(s));
+});
+
+api.get('/pastabel/overzicht', (req, res) => {
+  res.json(db.prepare(`SELECT m.code, m.naam, m.categorie, m.bouwjaren, m.actief,
+                         COUNT(p.id) AS rijen, SUM(p.status = 'bevestigd') AS bevestigd
+                       FROM modelreeksen m LEFT JOIN pastabel p ON p.code = m.code
+                       GROUP BY m.code ORDER BY m.volgorde, m.code`).all());
+});
+
+api.get('/pastabel', (req, res) => {
+  res.json(db.prepare(`SELECT p.*, g.naam AS bevestigd_door_naam FROM pastabel p
+                       LEFT JOIN gebruikers g ON g.id = p.bevestigd_door
+                       WHERE p.code = ? ORDER BY p.velg_diameter, CASE p.as_code WHEN 'VA' THEN 0 WHEN 'V' THEN 1 ELSE 2 END`).all(String(req.query.code || '')));
+});
+
+function pastabelVelden(b) {
+  const n = v => (v === '' || v == null ? null : Number(String(v).replace(',', '.')));
+  const o = {
+    as_code: ['V', 'A', 'VA'].includes(b.as_code) ? b.as_code : 'VA',
+    velg_diameter: n(b.velg_diameter), velg_breedte_min: n(b.velg_breedte_min), velg_breedte_max: n(b.velg_breedte_max),
+    et_min: n(b.et_min), et_max: n(b.et_max),
+    bandenmaten: String(b.bandenmaten || '').split(/[,;\n]/).map(x => x.trim()).filter(Boolean).join(', ') || null,
+    steekcirkel: (String(b.steekcirkel || '').trim() || null), naafgat: n(b.naafgat),
+    opmerking: (String(b.opmerking || '').trim() || null)
+  };
+  if (!o.velg_diameter) return { fout: 'Vul de velgdiameter in.' };
+  for (const k of ['velg_diameter', 'velg_breedte_min', 'velg_breedte_max', 'et_min', 'et_max', 'naafgat']) {
+    if (o[k] != null && !Number.isFinite(o[k])) return { fout: `Ongeldige waarde voor ${k}` };
+  }
+  return { o };
+}
+
+api.post('/pastabel', (req, res) => {
+  const b = req.body || {};
+  if (!db.prepare('SELECT 1 FROM modelreeksen WHERE code = ?').get(b.code)) return res.status(400).json({ fout: 'Onbekende modelreeks' });
+  const { o, fout } = pastabelVelden(b);
+  if (fout) return res.status(400).json({ fout });
+  const r = db.prepare(`INSERT INTO pastabel (code, as_code, velg_diameter, velg_breedte_min, velg_breedte_max, et_min, et_max, bandenmaten, steekcirkel, naafgat, opmerking)
+                        VALUES (@code, @as_code, @velg_diameter, @velg_breedte_min, @velg_breedte_max, @et_min, @et_max, @bandenmaten, @steekcirkel, @naafgat, @opmerking)`)
+    .run({ ...o, code: b.code });
+  res.json({ id: r.lastInsertRowid });
+});
+
+// Wijzigen zet de rij terug op "na te kijken", tenzij meteen bevestigd wordt.
+api.put('/pastabel/:id', (req, res) => {
+  const { o, fout } = pastabelVelden(req.body || {});
+  if (fout) return res.status(400).json({ fout });
+  const bevestig = !!req.body.bevestig;
+  const r = db.prepare(`UPDATE pastabel SET as_code=@as_code, velg_diameter=@velg_diameter, velg_breedte_min=@velg_breedte_min,
+                          velg_breedte_max=@velg_breedte_max, et_min=@et_min, et_max=@et_max, bandenmaten=@bandenmaten,
+                          steekcirkel=@steekcirkel, naafgat=@naafgat, opmerking=@opmerking,
+                          status=@status, bevestigd_door=@door, bevestigd_op=CASE WHEN @door IS NULL THEN NULL ELSE datetime('now','localtime') END
+                        WHERE id=@id`)
+    .run({ ...o, id: req.params.id, status: bevestig ? 'bevestigd' : 'na_te_kijken', door: bevestig ? req.gebruiker.id : null });
+  if (!r.changes) return res.status(404).json({ fout: 'Rij niet gevonden' });
+  res.json({ ok: true });
+});
+
+api.post('/pastabel/:id/bevestig', (req, res) => {
+  const r = db.prepare(`UPDATE pastabel SET status='bevestigd', bevestigd_door=?, bevestigd_op=datetime('now','localtime') WHERE id=?`)
+    .run(req.gebruiker.id, req.params.id);
+  if (!r.changes) return res.status(404).json({ fout: 'Rij niet gevonden' });
+  res.json({ ok: true });
+});
+
+api.post('/pastabel/reeks/:code/bevestig', (req, res) => {
+  const r = db.prepare(`UPDATE pastabel SET status='bevestigd', bevestigd_door=?, bevestigd_op=datetime('now','localtime')
+                        WHERE code=? AND status='na_te_kijken'`).run(req.gebruiker.id, req.params.code);
+  res.json({ ok: true, aantal: r.changes });
+});
+
+api.delete('/pastabel/:id', auth.vereistBeheerder, (req, res) => {
+  db.prepare('DELETE FROM pastabel WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+api.post('/modelreeksen', auth.vereistBeheerder, (req, res) => {
+  const b = req.body || {};
+  const code = String(b.code || '').trim().toUpperCase();
+  if (!/^[A-Z]\d{3}[A-Z]?$/.test(code)) return res.status(400).json({ fout: 'Code zoals W206, X254 of W907.' });
+  if (!String(b.naam || '').trim()) return res.status(400).json({ fout: 'Geef een naam.' });
+  try {
+    const v = db.prepare('SELECT COALESCE(MAX(volgorde), 0) + 1 v FROM modelreeksen').get().v;
+    db.prepare('INSERT INTO modelreeksen (code, naam, categorie, bouwjaren, volgorde) VALUES (?, ?, ?, ?, ?)')
+      .run(code, String(b.naam).trim(), b.categorie === 'LCV' ? 'LCV' : 'PW', String(b.bouwjaren || '').trim() || null, v);
+  } catch (e) { return res.status(400).json({ fout: 'Die modelreeks bestaat al.' }); }
+  res.json({ ok: true });
+});
+
+api.put('/modelreeksen/:code', auth.vereistBeheerder, (req, res) => {
+  const m = db.prepare('SELECT * FROM modelreeksen WHERE code = ?').get(req.params.code);
+  if (!m) return res.status(404).json({ fout: 'Modelreeks niet gevonden' });
+  const b = req.body || {};
+  db.prepare('UPDATE modelreeksen SET naam = ?, categorie = ?, bouwjaren = ?, actief = ? WHERE code = ?').run(
+    b.naam !== undefined ? String(b.naam).trim() || m.naam : m.naam,
+    b.categorie !== undefined ? (b.categorie === 'LCV' ? 'LCV' : 'PW') : m.categorie,
+    b.bouwjaren !== undefined ? (String(b.bouwjaren).trim() || null) : m.bouwjaren,
+    b.actief !== undefined ? (b.actief ? 1 : 0) : m.actief, m.code);
+  res.json({ ok: true });
+});
 
 // ---------- Labels & export ----------
 

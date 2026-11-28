@@ -167,6 +167,22 @@ function migreer() {
   const ins = db.prepare(`INSERT OR IGNORE INTO modelreeksen (code, naam, categorie, bouwjaren, volgorde)
                           VALUES (@code, @naam, @categorie, @bouwjaren, @volgorde)`);
   db.transaction(() => modelreeksen.forEach((m, i) => ins.run({ ...m, volgorde: i })))();
+
+  // Pastabel eenmalig vullen met startgegevens (alles "na te kijken").
+  const gevuld = db.prepare(`SELECT waarde FROM instellingen WHERE sleutel = 'pastabel_gevuld'`).get();
+  if (!gevuld) {
+    const start = require('./pastabel-start');
+    const insP = db.prepare(`INSERT INTO pastabel (code, as_code, velg_diameter, velg_breedte_min, velg_breedte_max, et_min, et_max,
+                               bandenmaten, steekcirkel, naafgat, status, opmerking)
+                             SELECT @code, @as_code, @d, @jmin, @jmax, @etmin, @etmax, @maten, @steek, @naaf, 'na_te_kijken', @opm
+                             WHERE EXISTS (SELECT 1 FROM modelreeksen WHERE code = @code)`);
+    db.transaction(() => {
+      for (const r of start) for (const [d, as_code, jmin, jmax, etmin, etmax, maten] of r.opties) {
+        insP.run({ code: r.code, as_code, d, jmin, jmax, etmin, etmax, maten, steek: r.steek, naaf: r.naaf, opm: r.opmerking || null });
+      }
+      db.prepare(`INSERT INTO instellingen (sleutel, waarde) VALUES ('pastabel_gevuld', datetime('now','localtime'))`).run();
+    })();
+  }
 }
 
 migreer();
